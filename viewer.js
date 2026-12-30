@@ -1,5 +1,6 @@
 (()=>{
- const surface=document.createElement('canvas'),gl=surface.getContext('webgl2',{alpha:true,antialias:true});
+ const surface=document.createElement('canvas');
+ let gl;
  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
  const states=new Map(),programs=new Map();
  function program(kind){
@@ -16,13 +17,13 @@
   const u={};for(const name of ['angle','key','scale','tint','metal','rough','slot'])u[name]=gl.getUniformLocation(p,name);
   programs.set(kind,{p,u});return {p,u}
  }
- function decode(s){
-  if(Uint8Array.fromBase64)return Uint8Array.fromBase64(s);
-  const raw=atob(s),a=new Uint8Array(raw.length);for(let i=0;i<a.length;i++)a[i]=raw.charCodeAt(i);return a
- }
  async function material([start,n,col,m,r,data,slot]){
   let img;
-  if(data){img=new Image();img.src=data.startsWith('data:')?data:'data:image/webp;base64,'+data;await img.decode()}
+  if(data){
+   img=new Image();
+   img.src=URL.createObjectURL(data);
+   try{await img.decode()}finally{URL.revokeObjectURL(img.src)}
+  }
   const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
   if(img)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
@@ -31,10 +32,58 @@
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
   return {start,n,col,m,r,slot,tex}
  }
- window.installAsset=async ([id,angle,len,mats,data,extra])=>{
+ // Restore the original 16-bit vertex attributes and 16/32-bit indices.
+ // Each channel stores consecutive differences, least significant byte plane first.
+ function unpack(data,n,legacy){
+  const stride=legacy?6:8,base=n*stride*2;
+  const result=new ArrayBuffer(data.length);
+  const vertices=new Uint16Array(result,0,n*stride);
+  for(let c=0;c<stride;c++){
+   const offset=2*c*n;
+   let value=0;
+   for(let i=0;i<n;i++){
+    value+=data[offset+i]|data[offset+n+i]<<8;
+    vertices[i*stride+c]=value
+   }
+  }
+  const indices=legacy?new Uint16Array(result,base):new Uint32Array(result,base);
+  const count=indices.length;
+  let index=0;
+  for(let i=0;i<count;i++){
+   const j=base+i;
+   index+=data[j]|data[j+count]<<8;
+   if(!legacy)index+=data[j+2*count]<<16|data[j+3*count]<<24;
+   indices[i]=index
+  }
+  return new Uint8Array(result)
+ }
+ // One binary request per model. The JSON header points into the compressed
+ // geometry and the original texture files, with no Base64 or script evaluation.
+ async function loadModel(state){
+  if(state.paint||state.pending)return;
+  const key=state.canvas.dataset.model;
+  const id=Number(key)||key;
+  state.pending=true;
+  try{
+   gl??=surface.getContext('webgl2',{alpha:true,antialias:true});
+   if(!gl||gl.isContextLost())return;
+   const response=await fetch('models/'+key+'.bin');
+   if(!response.ok)throw Error('HTTP '+response.status);
+   const blob=await response.blob();
+   const start=4+new DataView(await blob.slice(0,4).arrayBuffer()).getUint32(0,true);
+   const meta=JSON.parse(await blob.slice(4,start).text());
+   const part=([offset,size],type='')=>blob.slice(start+offset,start+offset+size,type);
+   const texture=span=>span?part(span,key==='bear'?'image/jpeg':'image/webp'):null;
+   for(const mat of meta.parts||[])mat[5]=texture(mat[5]);
+   const stream=part(meta.mesh).stream().pipeThrough(new DecompressionStream('gzip'));
+   const bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+   await installAsset(id,meta.angle,meta.n,meta.parts,unpack(bytes,meta.n,!meta.parts),texture(meta.detail));
+  }catch(error){
+   console.warn('Model '+key+' unavailable, retaining poster',error);
+  }finally{state.pending=false}
+ }
+ async function installAsset(id,angle,len,mats,bytes,extra){
   const old=!mats,stride=old?12:16,{p,u}=program(old?id:'mesh');
-  let bytes=decode(data);
-  if(!old)bytes=new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   const parts=old?[]:await Promise.all(mats.map(material)),total=(bytes.length-len*stride)/2;
   const stamp=extra?await material([0,0,null,0,0,extra,0]):null;
   const unit=gl.getUniformLocation(p,'detailMap');
@@ -86,17 +135,14 @@
   };
   new ResizeObserver(state.schedule).observe(canvas);state.schedule()
  };
- const observer=new IntersectionObserver(entries=>entries.forEach(({target,isIntersecting})=>{
-  if(!isIntersecting||!gl)return;
-  observer.unobserve(target);
-  const id=target.dataset.model,s=document.createElement('script');
-  s.src=id==='pill'?'object.js':id==='bear'?'bear.js?v=16':'geo'+id+'.js?v='+(id==='603'?31:id==='602'?30:id==='201'?28:16);
-  if(id==='pill')s.onload=()=>installAsset([id,[.59,-.34,.25],count,null,geometry]);
-  if(id==='bear')s.onload=()=>installAsset([id,[-.27,.07,-.09],bearCount,null,bearGeometry,bearInsignia]);
-  document.body.append(s)
- }),{rootMargin:'780px'});
- window.modelHover=(id,on)=>{if(!reduced)states.get(String(id))?.aim(on?.32:0,on?.08:0)};
- window.watchModel=canvas=>{
+ const fine=matchMedia('(hover:hover) and (pointer:fine)');
+ window.modelHover=(id,on)=>{
+  const state=states.get(String(id));
+  if(!state||reduced)return;
+  if(fine.matches)state.warm(on);
+  state.aim(on?.32:0,on?.08:0)
+ };
+ function watchModel(canvas){
   const zone=canvas.closest('.model');
   let x=0,y=0,tx=0,ty=0,raf=0,last=0;
   function tick(now){
@@ -108,20 +154,35 @@
   }
   function schedule(){if(state.paint&&!raf)raf=requestAnimationFrame(tick)}
   function aim(h,v){tx=h;ty=v;schedule()}
-  const state={canvas,aim,schedule};states.set(canvas.dataset.model,state);
+  let delay;
+  function warm(on){
+   clearTimeout(delay);
+   if(on&&!state.paint&&!state.pending)delay=setTimeout(request,180)
+  }
+  const state={canvas,aim,schedule,warm};states.set(canvas.dataset.model,state);
+  const request=()=>loadModel(state);
+  canvas.onfocus=request;
+  zone.onpointerenter=()=>warm(true);
+  zone.onpointerdown=e=>{if(e.pointerType!=='touch')request()};
   zone.onpointermove=e=>{
    if(e.pointerType==='mouse'&&!e.movementX&&!e.movementY)return;
+   if(e.pointerType==='touch'&&Math.abs(e.movementY)>Math.abs(e.movementX))return;
+   if(!state.pending&&!state.paint&&performance.now()>(state.retryAfter||0)){
+    state.retryAfter=performance.now()+4000;request()
+   }
    const b=zone.getBoundingClientRect();
    const u=Math.max(-1,Math.min(1,1-2*(e.clientX-b.left)/b.width));
    aim(3.18*u*(.4+.6*u*u),(.5-(e.clientY-b.top)/b.height)*1.15)
   };
-  zone.onpointerleave=zone.onpointercancel=canvas.onblur=()=>aim(0,0);
+  zone.onpointerleave=zone.onpointercancel=canvas.onblur=()=>{warm(false);aim(0,0)};
   canvas.onkeydown=e=>{
    if(!e.key.startsWith('Arrow'))return;e.preventDefault();
+   request();
    aim(tx+.28*((e.key==='ArrowLeft')-(e.key==='ArrowRight')),ty+.23*((e.key==='ArrowUp')-(e.key==='ArrowDown')))
   };
-  observer.observe(canvas)
- };
+  if(zone.matches(':hover')&&fine.matches)warm(true)
+ }
+ document.querySelectorAll('canvas[data-model]').forEach(watchModel);
  new MutationObserver(()=>states.forEach(state=>state.tint?.())).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
  surface.onwebglcontextlost=()=>states.forEach(({canvas})=>{canvas.previousElementSibling.hidden=false;canvas.closest('.model').querySelector('.hint').hidden=true})
 })();

@@ -1,5 +1,4 @@
-@import 'base.css?v=21';
-@font-face{font-family:Onest;src:url('Onest.ttf') format('truetype');font-weight:100 900;font-display:swap}
+@font-face{font-family:Onest;src:url('Onest.woff2') format('woff2'),url('Onest.ttf') format('truetype');font-weight:100 900;font-display:swap}
 :root{--gutter:4.65vw}
 :root{--accent:#efadfb;--dim:#b3b0bb;--line:#ffffff26;scrollbar-gutter:stable}
 body{isolation:isolate;position:relative;overflow-wrap:anywhere}
@@ -494,7 +493,7 @@ body:not(.compare) header nav a{padding:.69em 1.15em}
  background:linear-gradient(var(--direction),var(--surface) 90%,transparent 100%);
  mask-image:linear-gradient(transparent,#000 9%,#000 91%,transparent)
 }
-.object:not(:has(img[hidden]))::before{mask:var(--poster) center/contain no-repeat}
+.object:not(:has(img[hidden]))::before{mask:var(--poster,linear-gradient(transparent,transparent)) center/contain no-repeat}
 .object .silhouette{pointer-events:none;opacity:var(--block-stars,1)}
 .object:has(img:not([hidden])) .silhouette{display:none}
 @media(max-width:760px){

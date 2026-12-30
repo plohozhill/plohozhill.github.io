@@ -451,11 +451,11 @@ const coverFor=v=>v+'.jpg?v=21';
 function stop(){
  if(!active)return;
  const {el,v,p}=active;
- v.pause();el.classList.remove('play');el.closest('.project')?.classList.remove('hot');modelHover(p.model,false);active=null
+ v.pause();el.classList.remove('play');el.closest('.project')?.classList.remove('hot');window.modelHover?.(p.model,false);active=null
 }
 function preview(p,asset=p.loop,poster=p.cover,idx=-1){
  const el=document.createElement('button');el.className='preview';el.setAttribute('aria-label',(english?'Open ':'Открыть ')+p.name+(idx>=0?' '+(idx+1):''));
- el.innerHTML='<span class="film"><span class="inside"><img class="soft" loading="lazy" src="'+poster+'" alt=""><img class="sharp" loading="lazy" src="'+poster+'" alt=""><canvas class="soft" aria-hidden="true"></canvas><canvas class="sharp" aria-hidden="true"></canvas></span></span>';
+ el.innerHTML='<span class="film"><span class="inside"><img class="soft" data-src="'+poster+'" decoding="async" alt=""><img class="sharp" data-src="'+poster+'" decoding="async" alt=""><canvas class="soft" aria-hidden="true"></canvas><canvas class="sharp" aria-hidden="true"></canvas></span></span>';
  const frame=el.querySelector('canvas.sharp');
  const v=previewSource(frame,el.querySelector('canvas.soft'));
  const clip={el,v,p,release(){
@@ -466,7 +466,7 @@ function preview(p,asset=p.loop,poster=p.cover,idx=-1){
  function start(){
   if(document.hidden||modal.open||zoom.open||active===clip)return;
   stop();active=clip;retainClip(clip);
-  el.closest('.project')?.classList.add('hot');modelHover(p.model,true);
+  el.closest('.project')?.classList.add('hot');window.modelHover?.(p.model,true);
   if(!v.src){
    const resume=frame.displayTime||0;
    v.onloadedmetadata=()=>{if(resume>0&&resume<v.duration)v.currentTime=resume};
@@ -480,6 +480,24 @@ function preview(p,asset=p.loop,poster=p.cover,idx=-1){
  el.onblur=el.onpointerleave=()=>{if(!scrollPreviews.matches&&active===clip)stop()};
  el.onclick=()=>openWork(p,idx,false,previewFilms[p.id]);return el
 }
+// CSS masks load even on offscreen rows. Assign them with the poster, one row ahead.
+function nearby(target,load){
+ const observer=new IntersectionObserver(entries=>{
+  if(!entries.some(entry=>entry.isIntersecting))return;
+  observer.disconnect();
+  load()
+ },{rootMargin:'500px 0px'});
+ observer.observe(target)
+}
+function revealImages(root){
+ for(const img of root.querySelectorAll('img[data-src]')){
+  img.src=img.dataset.src;
+  delete img.dataset.src;
+  if(img.parentElement.classList.contains('object'))
+   img.parentElement.style.setProperty('--poster','url("'+img.src+'")')
+ }
+}
+nearby($('#about'),()=>revealImages($('#about')));
 for(const p of cases.slice(0,-2)){
  const row=document.createElement('div');row.className='project';row.id='project-'+p.id;
  row.innerHTML='<div class="text"><div class="type">'+p.kind+'</div><h2><button>'+p.name+'</button></h2><p>'+p.lead+'</p><button class="open">'+(english?'View project':'Смотреть кейс')+'</button></div><div class="model"></div>';
@@ -488,9 +506,7 @@ for(const p of cases.slice(0,-2)){
  const box=row.querySelector('.model');
  if(p.model){
   const key=typeof p.model==='number'?'geo'+p.model:p.model;
-  box.innerHTML='<div class="object"><img loading="lazy" src="'+key+'.webp?v='+([339,136].includes(p.model)?37:p.model===603?31:p.model===602?32:p.model===201?28:27)+'" alt=""><canvas data-model="'+p.model+'" tabindex="0" aria-label="'+p.name+' — '+(english?'move the pointer or use the arrow keys':'двигайте курсором или используйте стрелки')+'"></canvas></div><div class="hint" hidden><svg viewBox="0 0 32 22" width="31" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M11 17C-6 15 0 6 16 6s22 9 5 11m4-5-5 5 6 3"/><path d="M16 1v20" stroke-dasharray="2 2"/></svg>'+(english?'Move to rotate':'Ведите курсором')+'</div>';
-  box.firstChild.style.setProperty('--poster','url("'+box.querySelector('img').src+'")');
-  watchModel(box.querySelector('canvas'))
+  box.innerHTML='<div class="object"><img decoding="async" data-src="'+key+'.webp?v='+([339,136].includes(p.model)?37:p.model===603?31:p.model===602?32:p.model===201?28:27)+'" alt=""><canvas data-model="'+p.model+'" tabindex="0" aria-label="'+p.name+' — '+(english?'move the pointer or use the arrow keys':'двигайте курсором или используйте стрелки')+'"></canvas></div><div class="hint" hidden><svg viewBox="0 0 32 22" width="31" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M11 17C-6 15 0 6 16 6s22 9 5 11m4-5-5 5 6 3"/><path d="M16 1v20" stroke-dasharray="2 2"/></svg>'+(english?'Move to rotate':'Ведите курсором')+'</div>';
  }else if(!p.aside.length){
   box.remove()
  }else{
@@ -499,6 +515,8 @@ for(const p of cases.slice(0,-2)){
   const slide=d=>{pos=(pos+d+p.aside.length)%p.aside.length;box.querySelector('img').src=p.aside[pos]+'.webp';box.querySelector('span').textContent=(pos+1)+'/'+p.aside.length};
   slide(0);box.querySelectorAll('.slides button').forEach((btn,i)=>btn.onclick=()=>slide(i?1:-1));box.querySelector('.frame').onclick=()=>magnify(box.querySelector('img'))
  }
+ if(p===cases[0])revealImages(row);
+ else nearby(row,()=>revealImages(row))
 }
 const works=[
  ["мой мир это моя комната","Видео для опен-колла «Медиаарт». Погрузитесь в простоту и хаос, пролетите через разные части нашей жизни. Этот мир крайне прост, но даже он способен удивить."],
@@ -603,9 +621,8 @@ async function playScene(host){
 }
 soundUI();
 
-// The local preview sheet is available even if a full-size image is still downloading.
+// Keep a small fallback in each frame until its full image decodes.
 function prepareArt(section,deck){
- const previews=window.artPreviews||{};
  const requests=new Map();
  let nearby=false;
  function source(key){
@@ -629,7 +646,7 @@ function prepareArt(section,deck){
  function show(img,key,full){
   if(img.dataset.key!==key){
    img.dataset.key=key;
-   img.src=previews[key]||key+'.webp';
+   img.src='thumbs/'+key+'.webp';
   }
   if(full)source(key).then(url=>{
    if(url&&img.dataset.key===key&&img.src!==url)img.src=url
@@ -643,7 +660,8 @@ function prepareArt(section,deck){
    const id=prints[i][0];
    const frame=pink?'rosa'+plane.dataset.frame+(light?'-light':'-dark'):'carved'+id;
    const distance=(i-active+deck.length)%deck.length;
-   const full=nearby&&(distance<=2||distance===deck.length-1);
+   if(distance>2&&distance!==deck.length-1)return;
+   const full=nearby&&distance<=1;
    const photo=Number(plane.dataset.photo)||0;
    if(photo){
     const src=artExtras[id].photos[photo-1];
@@ -966,8 +984,8 @@ if(!isArt){
  document.addEventListener('visibilitychange',loadScene);
 }
 }
-gallery($('#personal'),personal.groups[0][1],works);
-gallery($('#art'),prints.map(([id])=>'art'+id),prints.map(([,title,description])=>[title,description]),true);
+nearby($('#personal'),()=>gallery($('#personal'),personal.groups[0][1],works));
+nearby($('#art'),()=>gallery($('#art'),prints.map(([id])=>'art'+id),prints.map(([,title,description])=>[title,description]),true));
 art.imgs[0][1]=prints.map(([id])=>'art'+id);
 const galleryArt=$('#art');
 const choices=galleryArt.querySelectorAll('[data-pick]');
@@ -1240,6 +1258,7 @@ if(matchMedia('(pointer:coarse)').matches)document.querySelectorAll('.hint').for
  const toggle=$('#qrToggle'), code=$('#telegramCode');
  toggle.onclick=()=>{
   const show=code.hidden;
+  if(show)revealImages(code);
   code.hidden=!show;
   toggle.setAttribute('aria-expanded',String(show));
   toggle.setAttribute('aria-label',(show?(english?'Hide':'Скрыть'):(english?'Show':'Показать'))+(english?' Telegram QR code':' QR-код Telegram'));
